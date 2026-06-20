@@ -40,7 +40,12 @@
           <div ref="convergenceRef" class="w-full rounded" style="height:240px;background:#0f172a;"></div>
         </div>
         <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <h3 class="text-sm font-bold text-slate-400 mb-3">样本分布直方图</h3>
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="text-sm font-bold text-slate-400">样本分布直方图</h3>
+            <div v-if="store.linkState.zoomStart > 0 || store.linkState.zoomEnd < 100" class="text-xs text-cyan-400">
+              同步区间: {{ store.zoomedSampleRange.start }} - {{ store.zoomedSampleRange.end }}
+            </div>
+          </div>
           <div ref="histogramRef" class="w-full rounded" style="height:220px;background:#0f172a;"></div>
         </div>
         <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
@@ -69,7 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, computed } from 'vue'
 import * as echarts from 'echarts'
 import { useMCStore, SCENARIOS } from './store/mc'
 
@@ -81,32 +86,152 @@ const group2Input = ref('4.6,4.2,4.9,4.3,4.5,4.7,4.4,4.8,4.1,4.6')
 let convChart: echarts.ECharts | null = null
 let histChart: echarts.ECharts | null = null
 
+const histogramTitle = computed(() => {
+  const { start, end } = store.zoomedSampleRange
+  if (start === 0 && end === 0) return '样本分布直方图'
+  return `样本分布直方图 (区间: ${start} - ${end})`
+})
+
 function initCharts() {
-  if (convergenceRef.value) convChart = echarts.init(convergenceRef.value, 'dark')
-  if (histogramRef.value) histChart = echarts.init(histogramRef.value, 'dark')
+  if (convergenceRef.value) {
+    convChart = echarts.init(convergenceRef.value, 'dark')
+    convChart.on('mouseover', (params: any) => {
+      if (params.dataIndex !== undefined) {
+        store.setHoverIndex(params.dataIndex)
+      }
+    })
+    convChart.on('mouseout', () => {
+      store.setHoverIndex(null)
+    })
+    convChart.on('dataZoom', (params: any) => {
+      if (params.batch && params.batch.length > 0) {
+        const batch = params.batch[0]
+        store.setZoomRange(batch.start ?? 0, batch.end ?? 100)
+      } else {
+        store.setZoomRange(params.start ?? 0, params.end ?? 100)
+      }
+    })
+  }
+  if (histogramRef.value) {
+    histChart = echarts.init(histogramRef.value, 'dark')
+  }
+}
+
+function updateConvergenceChart() {
+  if (!convChart || store.convergenceData.length === 0) return
+  const highlightedIdx = store.linkState.hoverIndex
+  const markPointData: any[] = []
+  if (highlightedIdx !== null && highlightedIdx >= 0 && highlightedIdx < store.convergenceData.length) {
+    markPointData.push({
+      coord: store.convergenceData[highlightedIdx],
+      value: store.convergenceData[highlightedIdx][1],
+      itemStyle: { color: '#f59e0b' },
+      symbolSize: 10
+    })
+  }
+  convChart.setOption({
+    backgroundColor: '#0f172a',
+    grid: { top: 20, bottom: 60, left: 65, right: 20 },
+    xAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    dataZoom: [
+      {
+        type: 'slider',
+        show: true,
+        start: store.linkState.zoomStart,
+        end: store.linkState.zoomEnd,
+        bottom: 10,
+        height: 20,
+        borderColor: '#475569',
+        backgroundColor: '#1e293b',
+        fillerColor: 'rgba(6,182,212,0.2)',
+        handleStyle: { color: '#06b6d4' },
+        textStyle: { color: '#94a3b8' }
+      },
+      {
+        type: 'inside',
+        start: store.linkState.zoomStart,
+        end: store.linkState.zoomEnd
+      }
+    ],
+    series: [{
+      type: 'line',
+      data: store.convergenceData,
+      smooth: true,
+      lineStyle: { color: '#06b6d4', width: 2 },
+      areaStyle: { color: 'rgba(6,182,212,0.1)' },
+      symbol: 'none',
+      markPoint: {
+        data: markPointData,
+        label: { color: '#f59e0b', fontSize: 10 }
+      }
+    }],
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#1e293b',
+      borderColor: '#475569',
+      formatter: (params: any) => {
+        if (params.length > 0) {
+          const p = params[0]
+          const idx = p.dataIndex
+          const val = p.data[1]
+          const sampleVal = store.result?.samples[idx]
+          let html = `<div style="font-weight:bold;color:#06b6d4">迭代 ${idx}</div>`
+          html += `<div>收敛值: ${val}</div>`
+          if (sampleVal !== undefined) {
+            html += `<div style="color:#f59e0b">样本值: ${Math.round(sampleVal * 100000) / 100000}</div>`
+          }
+          return html
+        }
+        return ''
+      }
+    }
+  }, false, true)
+}
+
+function updateHistogramChart() {
+  if (!histChart) return
+  const histData = store.zoomedHistogramData.xAxis.length > 0 ? store.zoomedHistogramData : store.histogramData
+  if (histData.xAxis.length === 0) return
+  const highlightedBins = store.highlightedHistogramBins
+  const barData = histData.data.map((val, idx) => ({
+    value: val,
+    itemStyle: highlightedBins.includes(idx)
+      ? { color: '#f59e0b', borderColor: '#fbbf24', borderWidth: 2 }
+      : { color: '#8b5cf6' }
+  }))
+  histChart.setOption({
+    backgroundColor: '#0f172a',
+    title: {
+      text: histogramTitle.value,
+      textStyle: { color: '#94a3b8', fontSize: 12, fontWeight: 'normal' },
+      left: 0,
+      top: 0
+    },
+    grid: { top: 35, bottom: 50, left: 55, right: 15 },
+    xAxis: {
+      type: 'category',
+      data: histData.xAxis,
+      axisLabel: { color: '#94a3b8', fontSize: 9, rotate: 30 }
+    },
+    yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    series: [{
+      type: 'bar',
+      data: barData,
+      emphasis: { itemStyle: { color: '#a78bfa' } }
+    }],
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#1e293b',
+      borderColor: '#475569',
+      axisPointer: { type: 'shadow' }
+    }
+  }, false, true)
 }
 
 function updateCharts() {
-  if (convChart && store.convergenceData.length > 0) {
-    convChart.setOption({
-      backgroundColor: '#0f172a',
-      grid: { top: 20, bottom: 35, left: 65, right: 20 },
-      xAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
-      yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
-      series: [{ type: 'line', data: store.convergenceData, smooth: true, lineStyle: { color: '#06b6d4', width: 2 }, areaStyle: { color: 'rgba(6,182,212,0.1)' }, symbol: 'none' }],
-      tooltip: { trigger: 'axis', backgroundColor: '#1e293b', borderColor: '#475569' }
-    })
-  }
-  if (histChart && store.histogramData.xAxis.length > 0) {
-    histChart.setOption({
-      backgroundColor: '#0f172a',
-      grid: { top: 15, bottom: 40, left: 55, right: 15 },
-      xAxis: { type: 'category', data: store.histogramData.xAxis, axisLabel: { color: '#94a3b8', fontSize: 9, rotate: 30 } },
-      yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
-      series: [{ type: 'bar', data: store.histogramData.data, itemStyle: { color: '#8b5cf6' } }],
-      tooltip: { trigger: 'axis', backgroundColor: '#1e293b', borderColor: '#475569' }
-    })
-  }
+  updateConvergenceChart()
+  updateHistogramChart()
 }
 
 function runTest() {
@@ -115,6 +240,29 @@ function runTest() {
   if (g1.length > 1 && g2.length > 1) store.runTest(g1, g2)
 }
 
-onMounted(() => { initCharts(); store.runSimulation() })
-watch(() => store.result, () => updateCharts(), { deep: true })
+function handleResize() {
+  convChart?.resize()
+  histChart?.resize()
+}
+
+onMounted(() => {
+  initCharts()
+  store.runSimulation()
+  window.addEventListener('resize', handleResize)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  convChart?.dispose()
+  histChart?.dispose()
+})
+
+watch(() => store.result, () => {
+  store.setZoomRange(0, 100)
+  updateCharts()
+}, { deep: true })
+
+watch(() => [store.linkState.hoverIndex, store.linkState.zoomStart, store.linkState.zoomEnd], () => {
+  updateCharts()
+}, { deep: true })
 </script>

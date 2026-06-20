@@ -106,12 +106,23 @@ export const SCENARIOS: MCScenario[] = [
   { id: 'gambler', name: '赌徒破产', description: '不利赌局下资金耗尽概率估算', params: { p: 0.45, bankroll: 50, goal: 100 }, category: '概率' }
 ]
 
+export interface ChartLinkState {
+  hoverIndex: number | null
+  zoomStart: number
+  zoomEnd: number
+}
+
 export const useMCStore = defineStore('mc', () => {
   const currentScenario = ref<MCScenario>(SCENARIOS[0])
   const iterations = ref(1000)
   const result = ref<MCResult | null>(null)
   const testResult = ref<HypTestResult | null>(null)
   const isRunning = ref(false)
+  const linkState = ref<ChartLinkState>({
+    hoverIndex: null,
+    zoomStart: 0,
+    zoomEnd: 100
+  })
 
   function runSimulation() {
     isRunning.value = true
@@ -131,7 +142,11 @@ export const useMCStore = defineStore('mc', () => {
     testResult.value = { testType: 'Welch T检验', statistic: Math.round(t * 1000) / 1000, pValue: Math.round(pValue * 10000) / 10000, significant: pValue < 0.05, alpha: 0.05, df }
   }
 
-  function setScenario(s: MCScenario) { currentScenario.value = s; result.value = null }
+  function setScenario(s: MCScenario) { currentScenario.value = s; result.value = null; linkState.value = { hoverIndex: null, zoomStart: 0, zoomEnd: 100 } }
+
+  function setHoverIndex(index: number | null) { linkState.value.hoverIndex = index }
+
+  function setZoomRange(start: number, end: number) { linkState.value.zoomStart = start; linkState.value.zoomEnd = end }
 
   const convergenceData = computed(() => {
     if (!result.value) return [] as [number, number][]
@@ -148,5 +163,41 @@ export const useMCStore = defineStore('mc', () => {
     return { xAxis: Array.from({ length: bins }, (_, i) => Math.round((mn + i * bs) * 100) / 100), data: counts }
   })
 
-  return { currentScenario, iterations, result, testResult, isRunning, convergenceData, histogramData, runSimulation, runTest, setScenario }
+  const highlightedHistogramBins = computed(() => {
+    if (!result.value || linkState.value.hoverIndex === null) return [] as number[]
+    const sampleIndex = linkState.value.hoverIndex
+    const allSamples = result.value.samples.slice(0, 1000)
+    if (sampleIndex < 0 || sampleIndex >= allSamples.length) return [] as number[]
+    const sampleValue = allSamples[sampleIndex]
+    const s = allSamples
+    const mn = Math.min(...s), mx = Math.max(...s)
+    const bins = 20, bs = (mx - mn) / bins || 1
+    const binIndex = Math.min(bins - 1, Math.floor((sampleValue - mn) / bs))
+    return [binIndex]
+  })
+
+  const zoomedSampleRange = computed(() => {
+    if (!result.value) return { start: 0, end: 0 }
+    const totalSamples = Math.min(1000, result.value.samples.length)
+    const start = Math.floor((linkState.value.zoomStart / 100) * totalSamples)
+    const end = Math.floor((linkState.value.zoomEnd / 100) * totalSamples)
+    return { start, end: Math.max(end, start + 1) }
+  })
+
+  const zoomedHistogramData = computed(() => {
+    if (!result.value) return { xAxis: [] as number[], data: [] as number[] }
+    const { start, end } = zoomedSampleRange.value
+    const s = result.value.samples.slice(0, 1000).slice(start, end)
+    if (s.length === 0) return { xAxis: [] as number[], data: [] as number[] }
+    const mn = Math.min(...s), mx = Math.max(...s)
+    const bins = 20, bs = (mx - mn) / bins || 1
+    const counts = new Array(bins).fill(0)
+    s.forEach(v => { counts[Math.min(bins - 1, Math.floor((v - mn) / bs))]++ })
+    return {
+      xAxis: Array.from({ length: bins }, (_, i) => Math.round((mn + i * bs) * 100) / 100),
+      data: counts
+    }
+  })
+
+  return { currentScenario, iterations, result, testResult, isRunning, linkState, convergenceData, histogramData, highlightedHistogramBins, zoomedSampleRange, zoomedHistogramData, runSimulation, runTest, setScenario, setHoverIndex, setZoomRange }
 })
