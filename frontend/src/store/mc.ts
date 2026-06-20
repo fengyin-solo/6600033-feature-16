@@ -110,6 +110,9 @@ export interface ChartLinkState {
   hoverIndex: number | null
   zoomStart: number
   zoomEnd: number
+  hoveredHistogramBin: number | null
+  histogramValueStart: number | null
+  histogramValueEnd: number | null
 }
 
 export const useMCStore = defineStore('mc', () => {
@@ -121,7 +124,10 @@ export const useMCStore = defineStore('mc', () => {
   const linkState = ref<ChartLinkState>({
     hoverIndex: null,
     zoomStart: 0,
-    zoomEnd: 100
+    zoomEnd: 100,
+    hoveredHistogramBin: null,
+    histogramValueStart: null,
+    histogramValueEnd: null
   })
 
   function runSimulation() {
@@ -142,11 +148,28 @@ export const useMCStore = defineStore('mc', () => {
     testResult.value = { testType: 'Welch T检验', statistic: Math.round(t * 1000) / 1000, pValue: Math.round(pValue * 10000) / 10000, significant: pValue < 0.05, alpha: 0.05, df }
   }
 
-  function setScenario(s: MCScenario) { currentScenario.value = s; result.value = null; linkState.value = { hoverIndex: null, zoomStart: 0, zoomEnd: 100 } }
+  function setScenario(s: MCScenario) {
+    currentScenario.value = s
+    result.value = null
+    linkState.value = {
+      hoverIndex: null,
+      zoomStart: 0,
+      zoomEnd: 100,
+      hoveredHistogramBin: null,
+      histogramValueStart: null,
+      histogramValueEnd: null
+    }
+  }
 
   function setHoverIndex(index: number | null) { linkState.value.hoverIndex = index }
 
   function setZoomRange(start: number, end: number) { linkState.value.zoomStart = start; linkState.value.zoomEnd = end }
+
+  function setHoveredHistogramBin(bin: number | null) { linkState.value.hoveredHistogramBin = bin }
+
+  function setHistogramValueRange(start: number | null, end: number | null) {
+    linkState.value.histogramValueStart = start; linkState.value.histogramValueEnd = end
+  }
 
   const convergenceData = computed(() => {
     if (!result.value) return [] as [number, number][]
@@ -199,5 +222,40 @@ export const useMCStore = defineStore('mc', () => {
     }
   })
 
-  return { currentScenario, iterations, result, testResult, isRunning, linkState, convergenceData, histogramData, highlightedHistogramBins, zoomedSampleRange, zoomedHistogramData, runSimulation, runTest, setScenario, setHoverIndex, setZoomRange }
+  const histogramBinRange = computed(() => {
+    if (!result.value) return { mn: 0, mx: 0, bs: 0 }
+    const s = result.value.samples.slice(0, 1000)
+    const mn = Math.min(...s), mx = Math.max(...s)
+    const bins = 20, bs = (mx - mn) / bins || 1
+    return { mn, mx, bs }
+  })
+
+  const highlightedConvergenceIndices = computed(() => {
+    if (!result.value || linkState.value.hoveredHistogramBin === null) return [] as number[]
+    const bin = linkState.value.hoveredHistogramBin
+    const { mn, bs } = histogramBinRange.value
+    const binStart = mn + bin * bs
+    const binEnd = mn + (bin + 1) * bs
+    const allSamples = result.value.samples.slice(0, 200)
+    const indices: number[] = []
+    allSamples.forEach((val, idx) => {
+      if (val >= binStart && val < binEnd) indices.push(idx)
+      else if (bin === 19 && val === binEnd) indices.push(idx)
+    })
+    return indices.slice(0, 20)
+  })
+
+  const filteredConvergenceDataByHistogramValue = computed(() => {
+    if (!result.value) return [] as [number, number][]
+    const { histogramValueStart, histogramValueEnd } = linkState.value
+    const data = convergenceData.value
+    if (histogramValueStart === null || histogramValueEnd === null) return data
+    return data.filter((d, idx) => {
+      const sampleVal = result.value?.samples[idx]
+      if (sampleVal === undefined) return false
+      return sampleVal >= histogramValueStart && sampleVal <= histogramValueEnd
+    })
+  })
+
+  return { currentScenario, iterations, result, testResult, isRunning, linkState, convergenceData, histogramData, highlightedHistogramBins, zoomedSampleRange, zoomedHistogramData, histogramBinRange, highlightedConvergenceIndices, filteredConvergenceDataByHistogramValue, runSimulation, runTest, setScenario, setHoverIndex, setZoomRange, setHoveredHistogramBin, setHistogramValueRange }
 })

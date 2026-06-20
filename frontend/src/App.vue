@@ -36,14 +36,43 @@
       </div>
       <div class="lg:w-3/4 space-y-4">
         <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
-          <h3 class="text-sm font-bold text-slate-400 mb-3">收敛过程</h3>
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="text-sm font-bold text-slate-400">收敛过程</h3>
+            <div class="flex gap-2 items-center">
+              <span v-if="store.linkState.hoveredHistogramBin !== null" class="text-xs text-amber-400">
+                高亮 {{ store.highlightedConvergenceIndices.length }} 个点
+              </span>
+              <button
+                v-if="store.linkState.histogramValueStart !== null"
+                @click="clearHistogramFilter"
+                class="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 rounded text-slate-300"
+              >
+                清除值筛选
+              </button>
+              <span v-if="store.linkState.zoomStart > 0 || store.linkState.zoomEnd < 100" class="text-xs text-cyan-400">
+                区间: {{ store.zoomedSampleRange.start }} - {{ store.zoomedSampleRange.end }}
+              </span>
+            </div>
+          </div>
           <div ref="convergenceRef" class="w-full rounded" style="height:240px;background:#0f172a;"></div>
         </div>
         <div class="bg-slate-800 rounded-lg p-4 border border-slate-700">
           <div class="flex justify-between items-center mb-3">
             <h3 class="text-sm font-bold text-slate-400">样本分布直方图</h3>
-            <div v-if="store.linkState.zoomStart > 0 || store.linkState.zoomEnd < 100" class="text-xs text-cyan-400">
-              同步区间: {{ store.zoomedSampleRange.start }} - {{ store.zoomedSampleRange.end }}
+            <div class="flex gap-2 items-center">
+              <span v-if="store.linkState.histogramValueStart !== null" class="text-xs text-amber-400">
+                值筛选: {{ store.linkState.histogramValueStart.toFixed(2) }} - {{ store.linkState.histogramValueEnd.toFixed(2) }}
+              </span>
+              <button
+                v-if="store.linkState.zoomStart > 0 || store.linkState.zoomEnd < 100"
+                @click="store.setZoomRange(0, 100)"
+                class="text-xs px-2 py-0.5 bg-slate-700 hover:bg-slate-600 rounded text-slate-300"
+              >
+                重置区间
+              </button>
+              <span v-if="store.linkState.zoomStart > 0 || store.linkState.zoomEnd < 100" class="text-xs text-cyan-400">
+                同步区间: {{ store.zoomedSampleRange.start }} - {{ store.zoomedSampleRange.end }}
+              </span>
             </div>
           </div>
           <div ref="histogramRef" class="w-full rounded" style="height:220px;background:#0f172a;"></div>
@@ -88,8 +117,25 @@ let histChart: echarts.ECharts | null = null
 
 const histogramTitle = computed(() => {
   const { start, end } = store.zoomedSampleRange
-  if (start === 0 && end === 0) return '样本分布直方图'
-  return `样本分布直方图 (区间: ${start} - ${end})`
+  let title = '样本分布直方图'
+  const total = store.result?.samples.slice(0, 1000).length ?? 0
+  if (start > 0 || end < total) {
+    title += ` (样本区间: ${start} - ${end})`
+  }
+  if (store.linkState.histogramValueStart !== null && store.linkState.histogramValueEnd !== null) {
+    title += ` [值筛选]`
+  }
+  return title
+})
+
+const convergenceTitle = computed(() => {
+  if (store.linkState.histogramValueStart !== null && store.linkState.histogramValueEnd !== null) {
+    return `收敛过程 (值筛选: ${store.linkState.histogramValueStart.toFixed(2)} - ${store.linkState.histogramValueEnd.toFixed(2)})`
+  }
+  if (store.linkState.hoveredHistogramBin !== null) {
+    return `收敛过程 (高亮 ${store.highlightedConvergenceIndices.length} 个点)`
+  }
+  return '收敛过程'
 })
 
 function initCharts() {
@@ -114,24 +160,77 @@ function initCharts() {
   }
   if (histogramRef.value) {
     histChart = echarts.init(histogramRef.value, 'dark')
+    histChart.on('mouseover', (params: any) => {
+      if (params.dataIndex !== undefined) {
+        store.setHoveredHistogramBin(params.dataIndex)
+      }
+    })
+    histChart.on('mouseout', () => {
+      store.setHoveredHistogramBin(null)
+    })
+    histChart.on('brushSelected', (params: any) => {
+      if (params.batch && params.batch.length > 0 && params.batch[0].areas.length > 0) {
+        const brushArea = params.batch[0].areas[0]
+        if (brushArea && brushArea.coordRange) {
+          const [start, end] = brushArea.coordRange
+          const { mn, bs } = store.histogramBinRange
+          const valueStart = mn + start * bs
+          const valueEnd = mn + (end + 1) * bs
+          store.setHistogramValueRange(Math.min(valueStart, valueEnd), Math.max(valueStart, valueEnd))
+        }
+      } else {
+        store.setHistogramValueRange(null, null)
+      }
+    })
+    histChart.getZr().on('dblclick', () => {
+      clearHistogramFilter()
+    })
   }
 }
 
 function updateConvergenceChart() {
   if (!convChart || store.convergenceData.length === 0) return
-  const highlightedIdx = store.linkState.hoverIndex
+
+  const lineData = store.convergenceData
   const markPointData: any[] = []
-  if (highlightedIdx !== null && highlightedIdx >= 0 && highlightedIdx < store.convergenceData.length) {
+
+  if (store.linkState.hoverIndex !== null && store.linkState.hoverIndex >= 0 && store.linkState.hoverIndex < lineData.length) {
     markPointData.push({
-      coord: store.convergenceData[highlightedIdx],
-      value: store.convergenceData[highlightedIdx][1],
+      coord: lineData[store.linkState.hoverIndex],
+      value: lineData[store.linkState.hoverIndex][1],
       itemStyle: { color: '#f59e0b' },
-      symbolSize: 10
+      symbolSize: 12
     })
   }
+
+  const histogramHighlightIndices = store.highlightedConvergenceIndices
+  histogramHighlightIndices.forEach((idx) => {
+    if (idx !== store.linkState.hoverIndex && idx < lineData.length) {
+      markPointData.push({
+        coord: lineData[idx],
+        value: lineData[idx][1],
+        itemStyle: { color: '#f59e0b' },
+        symbolSize: 8
+      })
+    }
+  })
+
+  const scatterData = lineData.filter((_, idx) => {
+    if (store.linkState.histogramValueStart === null || store.linkState.histogramValueEnd === null) return false
+    const sampleVal = store.result?.samples[idx]
+    if (sampleVal === undefined) return false
+    return sampleVal >= store.linkState.histogramValueStart && sampleVal <= store.linkState.histogramValueEnd
+  }).map((d) => d)
+
   convChart.setOption({
     backgroundColor: '#0f172a',
-    grid: { top: 20, bottom: 60, left: 65, right: 20 },
+    title: {
+      text: convergenceTitle.value,
+      textStyle: { color: '#94a3b8', fontSize: 12, fontWeight: 'normal' },
+      left: 0,
+      top: 0
+    },
+    grid: { top: 25, bottom: 60, left: 65, right: 20 },
     xAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
     yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 } },
     dataZoom: [
@@ -154,18 +253,28 @@ function updateConvergenceChart() {
         end: store.linkState.zoomEnd
       }
     ],
-    series: [{
-      type: 'line',
-      data: store.convergenceData,
-      smooth: true,
-      lineStyle: { color: '#06b6d4', width: 2 },
-      areaStyle: { color: 'rgba(6,182,212,0.1)' },
-      symbol: 'none',
-      markPoint: {
-        data: markPointData,
-        label: { color: '#f59e0b', fontSize: 10 }
+    series: [
+      {
+        type: 'line',
+        data: lineData,
+        smooth: true,
+        lineStyle: { color: '#06b6d4', width: 2 },
+        areaStyle: { color: 'rgba(6,182,212,0.1)' },
+        symbol: 'none',
+        markPoint: {
+          data: markPointData,
+          label: { color: '#f59e0b', fontSize: 10, show: false },
+          symbol: 'circle'
+        }
+      },
+      {
+        type: 'scatter',
+        data: scatterData,
+        symbolSize: 6,
+        itemStyle: { color: '#f59e0b', opacity: 0.8 },
+        zlevel: 10
       }
-    }],
+    ],
     tooltip: {
       trigger: 'axis',
       backgroundColor: '#1e293b',
@@ -191,15 +300,20 @@ function updateConvergenceChart() {
 
 function updateHistogramChart() {
   if (!histChart) return
-  const histData = store.zoomedHistogramData.xAxis.length > 0 ? store.zoomedHistogramData : store.histogramData
+  let histData = store.zoomedHistogramData.xAxis.length > 0 ? store.zoomedHistogramData : store.histogramData
   if (histData.xAxis.length === 0) return
-  const highlightedBins = store.highlightedHistogramBins
+
+  let highlightedBins = new Set<number>([...store.highlightedHistogramBins])
+  if (store.linkState.hoveredHistogramBin !== null) {
+    highlightedBins.add(store.linkState.hoveredHistogramBin)
+  }
   const barData = histData.data.map((val, idx) => ({
     value: val,
-    itemStyle: highlightedBins.includes(idx)
+    itemStyle: highlightedBins.has(idx)
       ? { color: '#f59e0b', borderColor: '#fbbf24', borderWidth: 2 }
       : { color: '#8b5cf6' }
   }))
+
   histChart.setOption({
     backgroundColor: '#0f172a',
     title: {
@@ -207,6 +321,15 @@ function updateHistogramChart() {
       textStyle: { color: '#94a3b8', fontSize: 12, fontWeight: 'normal' },
       left: 0,
       top: 0
+    },
+    brush: {
+      toolbox: ['rect', 'clear'],
+      xAxisIndex: 0,
+      brushStyle: {
+        borderWidth: 1,
+        borderColor: 'rgba(245,158,11,0.8)',
+        color: 'rgba(245,158,11,0.2)'
+      }
     },
     grid: { top: 35, bottom: 50, left: 55, right: 15 },
     xAxis: {
@@ -224,7 +347,22 @@ function updateHistogramChart() {
       trigger: 'axis',
       backgroundColor: '#1e293b',
       borderColor: '#475569',
-      axisPointer: { type: 'shadow' }
+      axisPointer: { type: 'shadow' },
+      formatter: (params: any) => {
+        if (params.length > 0) {
+          const p = params[0]
+          const binIdx = p.dataIndex
+          const binStart = histData.xAxis[binIdx]
+          const count = p.data
+          let html = `<div style="font-weight:bold;color:#8b5cf6">区间 ${binStart}</div>`
+          html += `<div>样本数: ${count}</div>`
+          if (store.linkState.histogramValueStart !== null && store.linkState.histogramValueEnd !== null) {
+            html += `<div style="color:#94a3b8;font-size:10px;margin-top:4px">双击或点击工具栏清除筛选</div>`
+          }
+          return html
+        }
+        return ''
+      }
     }
   }, false, true)
 }
@@ -245,6 +383,17 @@ function handleResize() {
   histChart?.resize()
 }
 
+function clearHistogramFilter() {
+  store.setHistogramValueRange(null, null)
+  if (histChart) {
+    histChart.dispatchAction({
+      type: 'brush',
+      areas: [],
+      command: 'clear'
+    })
+  }
+}
+
 onMounted(() => {
   initCharts()
   store.runSimulation()
@@ -259,10 +408,12 @@ onBeforeUnmount(() => {
 
 watch(() => store.result, () => {
   store.setZoomRange(0, 100)
+  store.setHoveredHistogramBin(null)
+  store.setHistogramValueRange(null, null)
   updateCharts()
 }, { deep: true })
 
-watch(() => [store.linkState.hoverIndex, store.linkState.zoomStart, store.linkState.zoomEnd], () => {
+watch(() => [store.linkState.hoverIndex, store.linkState.zoomStart, store.linkState.zoomEnd, store.linkState.hoveredHistogramBin, store.linkState.histogramValueStart, store.linkState.histogramValueEnd], () => {
   updateCharts()
 }, { deep: true })
 </script>
